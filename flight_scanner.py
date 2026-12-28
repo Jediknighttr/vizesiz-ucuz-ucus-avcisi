@@ -32,8 +32,7 @@ from visa_free_destinations import (
 
 API_V3_URL = "https://api.travelpayouts.com/aviasales/v3/prices_for_dates"
 API_V1_CHEAP_URL = "https://api.travelpayouts.com/v1/prices/cheap"
-MIN_DISCOUNT_PCT = float(os.getenv("MIN_DISCOUNT_PCT", "20"))
-
+MIN_DISCOUNT_PCT = float((os.getenv("MIN_DISCOUNT_PCT") or "20").strip())
 AIRLINE_NAMES: dict[str, str] = {
     "TK": "THY",
     "PC": "Pegasus",
