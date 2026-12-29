@@ -2,11 +2,15 @@ name: 7/24 Vizesiz Ucus Avcisi
 
 on:
   schedule:
-    - cron: "0 */2 * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: flight-hunter
+  cancel-in-progress: false
 
 jobs:
   hunt-flights:
@@ -40,5 +44,8 @@ jobs:
           git config user.name "Vizesiz Ucus Avcisi Bot"
           git config user.email "bot@users.noreply.github.com"
           git add data/
-          git diff --staged --quiet || git commit -m "chore: 15 gunluk fiyat hafizasi guncellendi [skip ci]"
-          git push
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: 15 gunluk fiyat hafizasi guncellendi"
+            git pull --rebase
+            git push
+          fi
