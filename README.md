@@ -3,7 +3,7 @@
 Türk pasaportuyla **vizesiz, kimlikle veya kolay kapıda vizeyle** gidilebilen **89 farklı havalimanı** (Balkanlar, Kafkasya, Orta Doğu, Kuzey Afrika, Orta Asya, Uzak Doğu, Güney Amerika ve Afrika) için **2, 3 ve 4 günlük** en ucuz gidiş-dönüş uçak biletlerini **7/24 tamamen ücretsiz** tarayan açık kaynaklı uçuş avcısı.
 
 ### Neler Yapar?
-- **Hem Gidiş-Dönüş Hem Akıllı Tek Yön Kombo:** Doğrudan 2–4 günlük gidiş-dönüş biletleri tarar; ayrıca en ucuz tek yön gidiş ile 2–4 gün sonraki en ucuz tek yön dönüşü otomatik eşleştirip hangisi daha ucuzsa onu yakalar.
+- **Yalnızca Gerçek 2–4 Günlük Gidiş-Dönüş Biletler:** Tek yön karmaşası olmadan doğrudan İstanbul (`IST` + `SAW`) çıkışlı 2, 3 ve 4 günlük gerçek gidiş-dönüş toplam fiyatları tarar.
 - **Son 15 Günün Ortalamasının En Ucuzu:** Her şehir için son 15 günün fiyat geçmişini (`data/price_history.json`) tutar. Yalnızca **son 15 günün yeni en düşük rekoru** kırıldığında ve ortalamadan belirgin şekilde ucuz olduğunda **🔥 ACİL FIRSAT** bildirimi gönderir.
 - **Hafta Sonu Etiketi & Spam Koruması:** Cumartesi/Pazar günlerini kapsayan biletleri `📅 HAFTA SONU!` diye işaretler; aynı tarih ve fiyat için seni tekrar tekrar rahatsız etmez.
 - **Sıfır Maliyet, PC Kapalıyken Bile 7/24:** GitHub Actions üzerinde her 2 saatte bir otomatik çalışır; hiçbir dış kütüphane (`pip install`) veya sunucu gerektirmez.

@@ -16,11 +16,12 @@ import datetime
 import json
 import os
 import sys
+import time
 from typing import Any
 import urllib.parse
 import urllib.request
 
-from notifier import format_deal_text, notify_all
+from notifier import format_deal_text, notify_all, send_ntfy_daily_summary, send_ntfy_health_alert
 from price_history import PriceHistoryStore
 from visa_free_destinations import (
     MAX_TRIP_DAYS,
@@ -33,6 +34,7 @@ from visa_free_destinations import (
 API_V3_URL = "https://api.travelpayouts.com/aviasales/v3/prices_for_dates"
 API_V1_CHEAP_URL = "https://api.travelpayouts.com/v1/prices/cheap"
 MIN_DISCOUNT_PCT = float((os.getenv("MIN_DISCOUNT_PCT") or "20").strip())
+
 AIRLINE_NAMES: dict[str, str] = {
     "TK": "THY",
     "PC": "Pegasus",
@@ -105,24 +107,32 @@ def _build_booking_link(raw_link: str, origin: str, dest: str, dep: str, ret: st
     )
 
 
-def fetch_travelpayouts(params: dict[str, Any], token: str) -> list[dict[str, Any]]:
+def fetch_travelpayouts(params: dict[str, Any], token: str, retries: int = 3) -> list[dict[str, Any]]:
     q = dict(params)
     q["token"] = token
     q["currency"] = "try"
     url = f"{API_V3_URL}?{urllib.parse.urlencode(q)}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "VizesizUcusAvcisi/1.0",
-            "Accept": "application/json",
-            "X-Access-Token": token,
-        },
-    )
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
-    if not body.get("success"):
-        raise RuntimeError(f"Travelpayouts API hatasi: {body}")
-    return body.get("data") or []
+    last_err: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "VizesizUcusAvcisi/1.0",
+                    "Accept": "application/json",
+                    "X-Access-Token": token,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            if not body.get("success"):
+                raise RuntimeError(f"Travelpayouts API hatasi: {body}")
+            return body.get("data") or []
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                time.sleep(3 * attempt)
+    raise RuntimeError(f"Travelpayouts API {retries} denemede basarisiz: {last_err}")
 
 
 def fetch_v1_cheap_all(origin: str, token: str) -> dict[str, dict[str, Any]]:
@@ -146,14 +156,13 @@ def fetch_v1_cheap_all(origin: str, token: str) -> dict[str, dict[str, Any]]:
 
 def scan_real_flights(token: str) -> list[dict[str, Any]]:
     """
-    Fetches across ALL 89 visa-free destinations from IST & SAW:
-      1) v3 Direct Round-Trips (unique=true AND unique=false for broad + deep coverage)
-      2) v1/prices/cheap worldwide map (catches all visa-free countries missed by top-1000 popular list!)
-      3) v3 One-Way Outbounds + One-Way Inbounds paired into 2..4 day combos!
+    Fetches ONLY genuine 2..4 day ROUND-TRIP tickets (one_way=false) across ALL 89 visa-free destinations
+    from IST & SAW:
+      1) v3 Direct Round-Trips (unique=true AND unique=false)
+      2) v1/prices/cheap worldwide round-trip map
+      3) Priority 24 visa-free hubs deep round-trip check from both IST & SAW
     """
     candidates: list[dict[str, Any]] = []
-    out_oneways: dict[str, list[dict[str, Any]]] = {}  # dest -> list of outbound flights
-    in_oneways: dict[str, list[dict[str, Any]]] = {}   # origin_dest -> list of inbound flights
 
     def _add_rt_row(origin: str, dest: str, row: dict[str, Any]) -> None:
         dest = str(dest).upper()
@@ -194,7 +203,7 @@ def scan_real_flights(token: str) -> list[dict[str, Any]]:
         )
 
     for origin in ORIGINS:
-        # 1a) Direct Round-Trips (unique=true -> 1 cheapest per destination city across entire world!)
+        # 1a) Direct Round-Trips (unique=true & false)
         for uniq in ("true", "false"):
             try:
                 rt_rows = fetch_travelpayouts(
@@ -206,7 +215,7 @@ def scan_real_flights(token: str) -> list[dict[str, Any]]:
             except Exception as e:
                 print(f"[UYARI] v3 RT ({origin}, unique={uniq}) hatasi: {e}")
 
-        # 1b) v1/prices/cheap worldwide city map (adds dozens more visa-free cities!)
+        # 1b) v1/prices/cheap worldwide round-trip city map
         try:
             v1_map = fetch_v1_cheap_all(origin, token)
             for dest_code, variants in v1_map.items():
@@ -221,112 +230,23 @@ def scan_real_flights(token: str) -> list[dict[str, Any]]:
         except Exception as e:
             print(f"[UYARI] v1 cheap ({origin}) hatasi: {e}")
 
-        # 2) One-Way Outbounds (IST/SAW -> Visa-Free, both unique=true & false)
-        for uniq in ("true", "false"):
-            try:
-                ow_out = fetch_travelpayouts(
-                    {"origin": origin, "one_way": "true", "sorting": "price", "limit": 1000, "unique": uniq},
-                    token,
-                )
-                for row in ow_out:
-                    dest = str(row.get("destination", "")).upper()
-                    if dest not in VISA_FREE_AIRPORTS:
-                        continue
-                    dep_d = _parse_date(str(row.get("departure_at", "")))
-                    price = int(row.get("price", 0) or 0)
-                    if not dep_d or price <= 0:
-                        continue
-                    out_oneways.setdefault(dest, []).append(
-                        {
-                            "origin": origin,
-                            "date": dep_d,
-                            "price": price,
-                            "airline": _airline_label(str(row.get("airline", "?"))),
-                            "transfers": int(row.get("transfers", 0) or 0),
-                        }
-                    )
-            except Exception as e:
-                print(f"[UYARI] v3 OW-out ({origin}, unique={uniq}) hatasi: {e}")
-
-        # 3) One-Way Inbounds (Visa-Free -> IST/SAW)
-        for uniq in ("true", "false"):
-            try:
-                ow_in = fetch_travelpayouts(
-                    {"destination": origin, "one_way": "true", "sorting": "price", "limit": 1000, "unique": uniq},
-                    token,
-                )
-                for row in ow_in:
-                    src = str(row.get("origin", "")).upper()
-                    if src not in VISA_FREE_AIRPORTS:
-                        continue
-                    ret_d = _parse_date(str(row.get("departure_at", "")))
-                    price = int(row.get("price", 0) or 0)
-                    if not ret_d or price <= 0:
-                        continue
-                    in_oneways.setdefault(src, []).append(
-                        {
-                            "return_to": origin,
-                            "date": ret_d,
-                            "price": price,
-                            "airline": _airline_label(str(row.get("airline", "?"))),
-                            "transfers": int(row.get("transfers", 0) or 0),
-                        }
-                    )
-            except Exception as e:
-                print(f"[UYARI] v3 OW-in ({origin}, unique={uniq}) hatasi: {e}")
-
-    # 4) Priority visa-free hubs deep check (guarantees top 22 popular cities ALWAYS get 2-4 day coverage!)
+    # 2) Priority visa-free hubs deep round-trip check (IST + SAW)
     priority_hubs = [
         "BEG", "SJJ", "TGD", "TIV", "TIA", "SKP", "PRN", "TBS", "BUS", "GYD", "ECN",
         "AMM", "DOH", "SSH", "CAI", "CMN", "RAK", "ALA", "TAS", "NRT", "ICN", "BKK", "DPS", "SIN",
     ]
-    for dest in priority_hubs:
-        try:
-            rows = fetch_travelpayouts(
-                {"origin": "IST", "destination": dest, "one_way": "false", "sorting": "price", "limit": 30},
-                token,
-            )
-            for row in rows:
-                _add_rt_row("IST", dest, row)
-        except Exception:
-            pass
-
-    # Pair One-Way Outbound + One-Way Inbound into 2..4 day round-trip combos!
-    for dest, outs in out_oneways.items():
-        ins = in_oneways.get(dest) or []
-        if not ins:
-            continue
-        country, city, flag, entry_type, region = VISA_FREE_AIRPORTS[dest]
-        best_combo: dict[str, Any] | None = None
-        for o in outs[:40]:
-            for i in ins[:40]:
-                days = (i["date"] - o["date"]).days
-                if not (MIN_TRIP_DAYS <= days <= MAX_TRIP_DAYS):
-                    continue
-                total = o["price"] + i["price"]
-                if best_combo is None or total < best_combo["price"]:
-                    dep_s = o["date"].isoformat()
-                    ret_s = i["date"].isoformat()
-                    best_combo = {
-                        "origin": o["origin"] if o["origin"] == i["return_to"] else f"{o['origin']}/{i['return_to']}",
-                        "destination": dest,
-                        "country": country,
-                        "city": city,
-                        "flag": flag,
-                        "entry_type": entry_type,
-                        "region": region,
-                        "deal_type": "one_way_combo",
-                        "depart_date": dep_s,
-                        "return_date": ret_s,
-                        "days": days,
-                        "is_weekend": _is_weekend_trip(o["date"], i["date"]),
-                        "price": total,
-                        "airline": f"{o['airline']}+{i['airline']}" if o["airline"] != i["airline"] else o["airline"],
-                        "transfers": max(o["transfers"], i["transfers"]),
-                        "link": _build_booking_link("", o["origin"], dest, dep_s, ret_s),
-                    }
-        if best_combo:
-            candidates.append(best_combo)
+    for origin in ORIGINS:
+        for dest in priority_hubs:
+            try:
+                rows = fetch_travelpayouts(
+                    {"origin": origin, "destination": dest, "one_way": "false", "sorting": "price", "limit": 30},
+                    token,
+                    retries=2,
+                )
+                for row in rows:
+                    _add_rt_row(origin, dest, row)
+            except Exception:
+                pass
 
     return candidates
 
@@ -406,6 +326,7 @@ def run_scan(demo: bool = False) -> list[dict[str, Any]]:
     if demo:
         print("[DEMO] Sahte ucus verileriyle 2-4 gunluk tarama testi calisiyor...")
         candidates = build_demo_candidates()
+        best_by_dest = select_best_per_destination(candidates)
     else:
         if not token:
             print(
@@ -415,9 +336,19 @@ def run_scan(demo: bool = False) -> list[dict[str, Any]]:
                 file=sys.stderr,
             )
             sys.exit(1)
+        # Self-healing scan with automatic full retry if API returns suspiciously few cities (<5)
         candidates = scan_real_flights(token)
-
-    best_by_dest = select_best_per_destination(candidates)
+        best_by_dest = select_best_per_destination(candidates)
+        if len(best_by_dest) < 5:
+            print("[WATCHDOG] Cok az sehir dondu (<5), 15 sn bekleyip otomatik yeniden taranacak...")
+            time.sleep(15)
+            candidates = scan_real_flights(token)
+            best_by_dest = select_best_per_destination(candidates)
+            if len(best_by_dest) < 5:
+                send_ntfy_health_alert(
+                    f"Tarama 2 denemede de yetersiz veri dondurdu ({len(best_by_dest)} sehir). "
+                    "Travelpayouts API gecici olarak yavas olabilir veya token kontrol edilmeli."
+                )
     print(f"[TARAMA] Toplam {len(candidates)} adet 2-4 gunluk vizesiz ucus bulundu ({len(best_by_dest)} farkli sehir).")
 
     store = PriceHistoryStore()
@@ -458,6 +389,30 @@ def run_scan(demo: bool = False) -> list[dict[str, Any]]:
                 print("[UYARI] Hicbir bildirim kanali tanimli degil (Telegram/WhatsApp/Gmail secret ekleyin).")
     else:
         print("[SONUC] Bu taramada yeni 15 gunluk rekor firsat cikmadi. Fiyat hafizasi guncellendi.")
+
+    # Daily Top-5 Digest (Morning 09:00-12:59 TR & Evening 19:00-22:59 TR) so user always sees the bot is alive!
+    if not demo and best_by_dest:
+        tr_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
+        slot_key = ""
+        slot_label = ""
+        if 9 <= tr_now.hour <= 12:
+            slot_key = f"{tr_now.strftime('%Y-%m-%d')}_AM"
+            slot_label = "Sabah Özeti"
+        elif 19 <= tr_now.hour <= 22:
+            slot_key = f"{tr_now.strftime('%Y-%m-%d')}_PM"
+            slot_label = "Akşam Özeti"
+        if slot_key:
+            meta = store.notified.get("_daily_summary") or {}
+            if meta.get("last_slot") != slot_key:
+                try:
+                    if send_ntfy_daily_summary(best_by_dest, len(best_by_dest), slot_label):
+                        store.notified["_daily_summary"] = {
+                            "last_slot": slot_key,
+                            "depart_date": "9999-12-31",
+                        }
+                        store.save()
+                except Exception as e:
+                    print(f"[OZET HATA] {e}")
 
     return urgent_deals
 
