@@ -2,6 +2,7 @@ name: 7/24 Vizesiz Ucus Avcisi
 
 on:
   schedule:
+    # Yedek GitHub zamanlayicisi (ana tetikleyici cron-job.org -> workflow_dispatch!)
     - cron: "17 */2 * * *"
   workflow_dispatch:
 
@@ -24,7 +25,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 2-4 Gunluk Vizesiz Ucuslari Tara & Bildir
+      - name: 2-4 Gunluk Vizesiz Ucuslari Tara & Bildir (Otomatik Yeniden Denemeli)
         env:
           TRAVELPAYOUTS_TOKEN: ${{ secrets.TRAVELPAYOUTS_TOKEN }}
           MIN_DISCOUNT_PCT: ${{ secrets.MIN_DISCOUNT_PCT }}
@@ -37,7 +38,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
         run: |
-          python flight_scanner.py
+          python flight_scanner.py || (echo "Ilk deneme basarisiz, 20 sn sonra otomatik tekrar deneniyor..." && sleep 20 && python flight_scanner.py)
 
       - name: 15 Gunluk Fiyat Hafizasini Kaydet
         run: |
@@ -48,4 +49,15 @@ jobs:
             git commit -m "chore: 15 gunluk fiyat hafizasi guncellendi"
             git pull --rebase
             git push
+          fi
+
+      - name: Watchdog Hata Bildirimi (Basarisiz Olursa Telefona Haber Ver)
+        if: failure()
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          if [ -n "$NTFY_TOPIC" ]; then
+            curl -s -H "Title: HATA: Vizesiz Ucus Avcisi Durdu" -H "Priority: high" -H "Tags: rotating_light" \
+              -d "GitHub Actions taramasi 2 denemede de basarisiz oldu. Actions loglarini kontrol edin." \
+              "https://ntfy.sh/$NTFY_TOPIC"
           fi
